@@ -19,6 +19,25 @@ Your coding agent automatically handles script writing, phonetic hints, local vo
 
 ---
 
+## Why This Exists (Why Not Just Ask AI From Scratch?)
+
+If you own a 24 GB RTX 4090, pay for cloud TTS/video APIs, or only want to make a single one-off clip, you don't need this repository — you can ask an LLM to glue a script together once and move on.
+
+However, if you ask an AI coding agent **from scratch** to *"build a local voice-cloned video with word-level captions and render it in HyperFrames on an 8 GB GPU"*, it almost always hits the same **5 integration walls**, burning an hour of debugging and tens of thousands of tokens per session:
+
+1. **Cascading CUDA OOMs on 8 GB GPUs**: LLMs load VoxCPM2 + Whisper on GPU in the same process, don't know that `voicestudio voices list` silently spawns a background daemon holding VRAM, and don't offload `base_lm` to CPU during `build_prompt_cache` — crashing RTX 3060/4060 cards immediately.
+2. **Pronunciation vs. Caption Spelling Dilemma (`GIL` vs. `G-I-L`)**: Write `Asyncio` and TTS mispronounces it; write `A-sync-I-O` and on-screen captions look broken. Without forced token re-alignment back to `display_text`, you can't have both natural speech and clean technical captions.
+3. **Hidden Dependency & Licensing Traps**: Unpinned `faster-whisper` pulls `PyAV >= 14` (`TypeError: metadata_errors`), and default local voice engines often carry **CC-BY-NC** licenses (unsafe for monetized YouTube/TikTok/Reels) instead of Apache-2.0 **VoxCPM2**.
+4. **Silent Audio & Drifting Captions in HyperFrames**: Without explicit rules (`id` required on `<audio>`, `audio_start` vs. `scene_start` padding, `local_start` vs. global `start`), first-attempt AI renders frequently come out muted or 250–500 ms out of sync.
+5. **Zero Consistency Across Episode 2..50**: Re-prompting from scratch reinvents a different brittle script every time instead of giving your agent a deterministic `-16 LUFS` pipeline so 100% of its token budget goes into **designing your video**, not debugging audio plumbing.
+
+### Who Is This For?
+- **Tech Creators & Indie Hackers** producing recurring Shorts, Reels, TikToks, or explainers in their own cloned voice at **$0/month API cost**.
+- **8–12 GB Consumer GPU Owners** who want fast neural voice cloning + GPU video rendering (`< 6 GB` peak VRAM, ~2.5–3 min end-to-end) without cloud GPUs.
+- **Privacy-Conscious Developers** who want biometric voice samples to stay 100% offline on their own machine while working inside any AI coding agent.
+
+---
+
 ## Architecture (2-Phase 8 GB VRAM-Safe Lifecycle)
 
 ```mermaid
