@@ -9,82 +9,107 @@ import difflib
 import glob
 import json
 import os
-import re
 import shutil
 import subprocess
 from pathlib import Path
-from faster_whisper import WhisperModel
 
 
 def get_dur(path: Path) -> float:
-    return float(
-        subprocess.check_output(
-            ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(path)],
-            text=True,
-        ).strip()
-    )
+    raw = subprocess.check_output(
+        ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(path)],
+        text=True,
+    ).strip()
+    if not raw or raw == "N/A":
+        raise SystemExit(f"Could not read valid audio duration from: {path}")
+    return float(raw)
 
 
 def norm(tok: str) -> str:
-    return re.sub(r"[^a-z0-9]+", "", tok.lower())
+    return "".join(ch for ch in tok.lower() if ch.isalnum())
 
 
 def align_words(display_text: str, whisper_words: list[dict], audio_dur: float) -> list[dict]:
     disp_tokens = display_text.split()
+    if not disp_tokens:
+        return []
+    audio_dur = round(max(0.0, audio_dur), 3)
+    if audio_dur == 0.0:
+        return [{"text": t, "start": 0.0, "end": 0.0} for t in disp_tokens]
+
     if not whisper_words:
-        step = audio_dur / max(1, len(disp_tokens))
+        step = audio_dur / len(disp_tokens)
         return [
             {"text": t, "start": round(i * step, 3), "end": round((i + 1) * step, 3)}
             for i, t in enumerate(disp_tokens)
         ]
 
-    d_norm = [norm(t) for t in disp_tokens]
-    w_norm = [norm(w["word"]) for w in whisper_words]
-    sm = difflib.SequenceMatcher(None, d_norm, w_norm, autojunk=False)
+    # Distinct sentinels prevent standalone symbols ("—", "+", "!") from matching each other as "" == ""
+    d_keys = [norm(t) or f"__d{i}__" for i, t in enumerate(disp_tokens)]
+    w_keys = [norm(w["word"]) or f"__w{j}__" for j, w in enumerate(whisper_words)]
+    sm = difflib.SequenceMatcher(None, d_keys, w_keys, autojunk=False)
 
     aligned: list[tuple[float, float] | None] = [None] * len(disp_tokens)
     for tag, i1, i2, j1, j2 in sm.get_opcodes():
         if tag == "equal":
             for k in range(i2 - i1):
                 ww = whisper_words[j1 + k]
-                aligned[i1 + k] = (ww["start"], ww["end"])
+                aligned[i1 + k] = (float(ww["start"]), float(ww["end"]))
         elif tag == "replace":
-            span_start = whisper_words[j1]["start"]
-            span_end = whisper_words[j2 - 1]["end"]
+            span_start = float(whisper_words[j1]["start"])
+            span_end = max(span_start, float(whisper_words[j2 - 1]["end"]))
             n = i2 - i1
-            dt = max(0.08, span_end - span_start) / n
+            dt = (span_end - span_start) / n
             for k in range(n):
                 aligned[i1 + k] = (span_start + k * dt, span_start + (k + 1) * dt)
 
-    # Interpolate any unmatched display tokens between neighboring anchors
-    for idx in range(len(disp_tokens)):
+    # Interpolate contiguous runs of unmatched display tokens within available neighbor gap
+    idx = 0
+    total_n = len(disp_tokens)
+    while idx < total_n:
         if aligned[idx] is not None:
+            idx += 1
             continue
-        prev_end = aligned[idx - 1][1] if idx > 0 and aligned[idx - 1] else 0.0
-        next_idx = next((j for j in range(idx + 1, len(disp_tokens)) if aligned[j] is not None), None)
-        next_start = aligned[next_idx][0] if next_idx is not None else audio_dur
-        count = (next_idx - idx) if next_idx is not None else (len(disp_tokens) - idx)
-        dt = max(0.06, next_start - prev_end) / max(1, count)
-        aligned[idx] = (prev_end, min(audio_dur, prev_end + dt))
+        end_idx = idx + 1
+        while end_idx < total_n and aligned[end_idx] is None:
+            end_idx += 1
+        prev_end = aligned[idx - 1][1] if idx > 0 and aligned[idx - 1] is not None else 0.0
+        next_start = aligned[end_idx][0] if end_idx < total_n and aligned[end_idx] is not None else audio_dur
+        span_end = max(prev_end, min(audio_dur, next_start))
+        count = end_idx - idx
+        dt = (span_end - prev_end) / count
+        for k in range(count):
+            aligned[idx + k] = (prev_end + k * dt, prev_end + (k + 1) * dt)
+        idx = end_idx
 
     out = []
-    for tok, span in zip(disp_tokens, aligned):
-        st, en = span if span else (0.0, 0.1)
-        st = max(0.0, min(audio_dur - 0.04, st))
-        en = max(st + 0.05, min(audio_dur, en))
-        out.append({"text": tok, "start": round(st, 3), "end": round(en, 3)})
+    cursor_t = 0.0
+    for i, (tok, span) in enumerate(zip(disp_tokens, aligned)):
+        raw_st, raw_en = span if span is not None else (cursor_t, cursor_t)
+        next_limit = audio_dur
+        if i + 1 < total_n and aligned[i + 1] is not None:
+            next_limit = min(audio_dur, max(cursor_t, aligned[i + 1][0]))
+        st = round(max(cursor_t, min(audio_dur, raw_st)), 3)
+        en = round(max(st, min(audio_dur, raw_en)), 3)
+        if en == st and round(next_limit, 3) > st:
+            en = round(min(next_limit, st + 0.04), 3)
+        cursor_t = en
+        out.append({"text": tok, "start": st, "end": en})
     return out
 
 
 def resolve_whisper_model(explicit: str | None) -> tuple[str, bool]:
     if explicit:
         return explicit, os.path.isdir(explicit)
-    home = os.path.expanduser("~")
-    candidates = glob.glob(f"{home}/.cache/huggingface/hub/models--*faster-whisper-large-v3-turbo*/snapshots/*")
-    if not candidates:
-        candidates = glob.glob(f"{home}/.cache/huggingface/hub/models--*whisper-large-v3-turbo*/snapshots/*")
-    if candidates:
-        return candidates[0], True
+    home = os.environ.get("HOME") or os.path.expanduser("~")
+    patterns = [
+        f"{home}/.cache/huggingface/hub/models--*faster-whisper-large-v3-turbo*/snapshots/*",
+        f"{home}/.cache/huggingface/hub/models--*whisper-large-v3-turbo*/snapshots/*",
+    ]
+    for pat in patterns:
+        valid = [p for p in glob.glob(pat) if os.path.isfile(os.path.join(p, "model.bin"))]
+        if valid:
+            valid.sort(key=os.path.getmtime, reverse=True)
+            return valid[0], True
     return "deepdml/faster-whisper-large-v3-turbo-ct2", False
 
 
@@ -94,7 +119,7 @@ def main() -> None:
     parser.add_argument("--scenes", required=True, help="Path to scenes JSON file.")
     parser.add_argument("--voice-dir", default=None, help="Directory containing scene WAVs (default: <project>/assets/voice).")
     parser.add_argument("--out", default=None, help="Output transcript JSON path (default: <project>/assets/transcript.json).")
-    parser.add_argument("--language", default="id", help="ISO language code for Whisper (default: id).")
+    parser.add_argument("--language", default="auto", help="ISO language code for Whisper or 'auto' (default: auto).")
     parser.add_argument("--model", default=None, help="Optional faster-whisper model path or HF repo ID.")
     parser.add_argument("--threads", type=int, default=min(12, os.cpu_count() or 4), help="CPU threads for CTranslate2.")
     parser.add_argument("--pad-head", type=float, default=0.25, help="Leading silence padding per scene in seconds.")
@@ -104,6 +129,11 @@ def main() -> None:
     parser.add_argument("--outro-id", default=None, help="Optional scene ID for outro (default: s<N+1>).")
     args = parser.parse_args()
 
+    if bool(args.outro_wav) != bool(args.outro_meta):
+        raise SystemExit("Both --outro-wav and --outro-meta must be provided together.")
+
+    from faster_whisper import WhisperModel
+
     proj = Path(args.project).resolve()
     voice_dir = Path(args.voice_dir).resolve() if args.voice_dir else (proj / "assets" / "voice")
     out_json = Path(args.out).resolve() if args.out else (proj / "assets" / "transcript.json")
@@ -111,6 +141,7 @@ def main() -> None:
     with open(args.scenes, "r", encoding="utf-8") as f:
         scenes = json.load(f)
 
+    lang = None if args.language in (None, "", "auto") else args.language
     model_ref, is_local = resolve_whisper_model(args.model)
     print(f"[align] Loading faster-whisper (CPU int8, threads={args.threads}): {model_ref}")
     model = WhisperModel(model_ref, device="cpu", compute_type="int8", cpu_threads=args.threads, local_files_only=is_local)
@@ -126,7 +157,7 @@ def main() -> None:
             raise SystemExit(f"Missing audio file for scene '{sid}': {wav_path}")
 
         adur = round(get_dur(wav_path), 3)
-        segments, _ = model.transcribe(str(wav_path), language=args.language, word_timestamps=True, vad_filter=False)
+        segments, info = model.transcribe(str(wav_path), language=lang, word_timestamps=True, vad_filter=False)
         ww = []
         raw_txt = []
         for seg in segments:
@@ -134,7 +165,8 @@ def main() -> None:
             if seg.words:
                 for w in seg.words:
                     ww.append({"word": w.word.strip(), "start": w.start, "end": w.end})
-        print(f"  [{sid}] ({adur:.2f}s) WHISPER: {' '.join(raw_txt)}")
+        det_lang = getattr(info, "language", lang or "auto")
+        print(f"  [{sid}] ({adur:.2f}s, lang={det_lang}) WHISPER: {' '.join(raw_txt)}")
 
         display_text = sc.get("display_text") or sc.get("tts_text") or " ".join(raw_txt)
         local_words = align_words(display_text, ww, adur)

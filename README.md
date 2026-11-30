@@ -1,40 +1,51 @@
 # VoiceStudio + Faster-Whisper + HyperFrames Pipeline
 
-A **100% local, zero-API-cost, deterministic automated video production pipeline** and **cross-agent AI Skill** (compatible with **Antigravity**, **Claude Code**, **OpenCode**, **Codex**, and standalone CLI).
+A **100% local, zero-API-cost, deterministic video production pipeline** and **universal AI Coding Agent Skill**.
 
-Built to orchestrate **voice-cloned neural TTS**, **word-level forced alignment**, and **frame-accurate HTML/GSAP video rendering** on a single **8 GB consumer GPU** with **zero OOM failures**.
+Combine **local voice cloning** ([VoiceStudio](https://voicestudio.ai) + Apache-2.0 **VoxCPM2**), **word-level forced alignment** (**Faster-Whisper** CPU `int8`), and **frame-accurate HTML/CSS/GSAP video rendering** ([HyperFrames](https://hyperframes.heygen.com)) on a single **8 GB consumer GPU** with **zero OOM failures** — while leaving visual style, aspect ratio (`9:16`, `16:9`, `1:1`, `4:5`), and motion completely open to your creativity.
 
 ---
 
-## Architecture
+## One-Prompt Usage (Works in Any Coding Agent)
+
+Once installed, simply prompt your coding agent in any language:
+
+> **"Use `voicestudio-hyperframes-pipeline` to create a 9:16 video about Python's GIL vs Asyncio using voice profile `my-voice`."**
+
+*(Bahasa Indonesia)*:
+> **"Pakai skill `voicestudio-hyperframes-pipeline`, buatkan video 9:16 tentang Python GIL vs Asyncio menggunakan profil suara `suara-saya`."**
+
+Your coding agent automatically handles script writing, phonetic hints, local voice-cloned synthesis, word-level timestamp alignment, custom HTML/CSS/GSAP scene design, visual QA checks, and deterministic MP4 rendering.
+
+---
+
+## Architecture (2-Phase 8 GB VRAM-Safe Lifecycle)
 
 ```mermaid
 flowchart TD
-    A["scenes.json<br/>(display_text + phonetic tts_text)"] --> B["Stage 1: scripts/run_tts.py<br/>VoiceStudio + VoxCPM2 (Apache-2.0)"]
-    B -->|"Stop daemon -> Offload base_lm -> Stream VAE (~5.5 GB VRAM)<br/>Exit worker (100% VRAM freed) -> FFmpeg -16 LUFS"| C["assets/voice/s1..sN.wav<br/>(44.1 kHz Mono PCM)"]
-    C --> D["Stage 2: scripts/run_align.py<br/>Faster-Whisper large-v3-turbo (CPU int8 · 0 MB VRAM)"]
-    D -->|"difflib token alignment + optional outro stitch"| E["assets/transcript.json<br/>(scene timings + word timestamps)"]
-    E --> F["Stage 3: Project Composition Builder<br/>HTML + CSS + GSAP + Karaoke Captions"]
-    F --> G["Stage 4: Automated QA Gate<br/>hyperframes check + visual contact-sheet snapshots"]
-    G --> H["Stage 5: Deterministic Render<br/>hyperframes render -> 1080x1920 30fps MP4"]
-    H --> I["Live Studio Preview<br/>hyperframes preview --background"]
+    P["User Prompt<br/>(Format + Topic + Voice Profile)"] --> S["scenes.json<br/>(display_text + phonetic tts_text)"]
+    S --> T["Phase A1: scripts/run_tts.py<br/>VoiceStudio + VoxCPM2 (~5.5 GB VRAM -> exits to free 100% VRAM)"]
+    T -->|"44.1 kHz Mono WAV (-16 LUFS)"| W["Phase A2: scripts/run_align.py<br/>Faster-Whisper large-v3-turbo (CPU int8 · 0 MB VRAM)"]
+    W -->|"Auto language + difflib alignment"| J["assets/transcript.json<br/>(exact scene durations + word timestamps)"]
+    J --> C["Phase B: Creative Visuals (Agent or --builder)<br/>Any style & aspect ratio in HTML + CSS + GSAP"]
+    C --> Q["Phase C1: Automated QA Gate<br/>hyperframes check + .snapshots inspection"]
+    Q --> R["Phase C2: Deterministic Render<br/>hyperframes render -> MP4 + Studio Preview"]
 ```
 
 ## Key Engineering Highlights
 
 - **8 GB Consumer GPU VRAM Safety (`~5.5 GB` peak, 0 OOM)**:
-  - Automatically reads the saved voice profile from VoiceStudio (`voicestudio voices list --json`) and immediately stops the auto-spawned VoiceStudio daemon before loading PyTorch weights.
-  - Temporarily offloads `base_lm` to CPU during `build_prompt_cache`, caps KV cache (`--max-len 1024`), and streams AudioVAE decoding.
-  - Exits the TTS worker process before downstream stages so **100% of GPU VRAM is freed** for headless Chromium GPU rendering.
-- **Hybrid GPU/CPU Scheduling (`0 MB VRAM` Alignment)**:
-  - Runs `faster-whisper-large-v3-turbo-ct2` purely on CPU (`int8`) via `uv run --with faster-whisper --with "av<14"` (preventing PyAV 14+ `metadata_errors` regressions).
-  - Maps Whisper timestamps back onto exact `display_text` tokens so karaoke captions keep accurate technical spelling while TTS uses phonetic hints.
+  - Reads saved voice profiles from VoiceStudio (`voicestudio voices list --json`) and stops any idle daemon before loading PyTorch weights.
+  - Offloads `base_lm` to CPU during `build_prompt_cache`, caps KV cache (`--max-len 1024`), streams AudioVAE decoding, and exits the worker process so **100% of GPU VRAM is freed** before Chromium video rendering.
+  - Gracefully falls back to Apple Silicon `mps` or `cpu` when NVIDIA CUDA is unavailable.
+- **Zero-VRAM Forced Alignment (`0 MB VRAM`, Multi-Language)**:
+  - Runs `faster-whisper-large-v3-turbo-ct2` on CPU (`int8`) via `uv run --with faster-whisper --with "av<14"` (preventing PyAV 14+ `metadata_errors` regressions) with automatic language detection (`--language auto`).
+  - Maps Whisper timestamps back onto exact `display_text` tokens (Unicode-safe, monotonic, zero-overlap) so karaoke captions display clean technical spelling while TTS speaks natural phonetic hints.
+- **Style-Agnostic & Universal Across Coding Agents**:
+  - Zero opinionated visual templates — works for `9:16` Shorts/Reels/TikTok, `16:9` YouTube explainers, `1:1` feeds, kinetic typography, diagrams, or custom brand styles.
+  - Ships with both [`SKILL.md`](SKILL.md) and [`AGENTS.md`](AGENTS.md) plus a multi-agent installer supporting `~/.agents/skills`, Claude Code, Cursor, Windsurf, Google Antigravity, OpenCode, OpenAI Codex, Cline, Roo Code, and GitHub Copilot.
 - **Commercial-Safe & Privacy-First**:
-  - Defaults to Apache-2.0 **VoxCPM2** (avoiding CC-BY-NC engines for monetized content).
-  - 100% offline/local — zero cloud TTS or video rendering API fees, and voice samples never leave your machine.
-- **Automated Quality Gate**:
-  - Normalizes all narration clips to **-16 LUFS** (`44.1 kHz` mono PCM).
-  - Runs `hyperframes check` (lint, runtime, layout, motion, contrast, craft, audio) and captures a visual contact-sheet snapshot before rendering the final MP4.
+  - Uses Apache-2.0 **VoxCPM2** by default (safe for monetized content) and runs 100% locally — voice samples never leave your machine.
 
 ### Measured Benchmarks (RTX 3060 Ti 8 GB · 2m 15s 1080×1920 30fps Video)
 
@@ -47,31 +58,53 @@ flowchart TD
 
 ---
 
-## Cross-Agent Installation (Antigravity, Claude Code, OpenCode, Codex)
+## Installation (Universal Coding Agents)
 
-This repository follows the open **Agent Skills (`SKILL.md`)** convention so it works seamlessly across AI coding agents:
+### Option A: Universal `npx skills` CLI
+```bash
+npx skills add prakoso-id/voicestudio-hyperframes-pipeline
+```
 
+### Option B: Git Clone + `install.sh`
 ```bash
 git clone https://github.com/prakoso-id/voicestudio-hyperframes-pipeline.git
 cd voicestudio-hyperframes-pipeline
 
-# Install into your preferred agent(s):
-./install.sh --target antigravity   # ~/.gemini/config/skills/voicestudio-hyperframes-pipeline
-./install.sh --target claude        # ~/.claude/skills/voicestudio-hyperframes-pipeline
-./install.sh --target opencode      # ~/.config/opencode/skills/voicestudio-hyperframes-pipeline
-./install.sh --target codex         # ~/.codex/skills/voicestudio-hyperframes-pipeline
-./install.sh --target all           # Install into all supported agents
+# Install into all supported coding agents at once:
+./install.sh --target all
+
+# Or pick a specific agent / custom directory:
+./install.sh --target agents       # ~/.agents/skills (Universal standard)
+./install.sh --target claude       # ~/.claude/skills
+./install.sh --target cursor       # ~/.cursor/skills
+./install.sh --target windsurf     # ~/.codeium/windsurf/skills
+./install.sh --target antigravity  # ~/.gemini/config/skills
+./install.sh --target opencode     # ~/.config/opencode/skills
+./install.sh --target codex        # ~/.codex/skills
+./install.sh --target cline        # ~/.cline/skills
+./install.sh --target roo          # ~/.roo/skills
+./install.sh --target copilot      # ~/.copilot/skills
+./install.sh --dir /custom/skills  # Any custom agent skills folder
+```
+
+---
+
+## Prerequisites & Preflight Check (`--doctor`)
+
+### Prerequisites
+- [VoiceStudio](https://voicestudio.ai) installed locally with at least one saved voice profile and the Apache-2.0 `voxcpm2` engine downloaded.
+- [uv](https://docs.astral.sh/uv/) (`curl -LsSf https://astral.sh/uv/install.sh | sh`).
+- Node.js + [HyperFrames](https://hyperframes.heygen.com) (`npx hyperframes`).
+- `ffmpeg` and `ffprobe` on `PATH`.
+
+### Verify Your Setup in 2 Seconds
+```bash
+python3 scripts/run_pipeline.py --doctor --voice "your-voice-profile"
 ```
 
 ---
 
 ## Standalone CLI Usage
-
-### Prerequisites
-- [VoiceStudio](https://voicestudio.ai) installed locally with a saved voice profile and the Apache-2.0 `voxcpm2` engine.
-- [uv](https://docs.astral.sh/uv/) (`curl -LsSf https://astral.sh/uv/install.sh | sh`).
-- Node.js + [HyperFrames](https://hyperframes.heygen.com) (`npx hyperframes`).
-- `ffmpeg` and `ffprobe` on `PATH`.
 
 ### 1. Prepare `scenes.json`
 See [`examples/scenes.example.json`](examples/scenes.example.json):
@@ -86,32 +119,40 @@ See [`examples/scenes.example.json`](examples/scenes.example.json):
 ]
 ```
 
-### 2. Run End-to-End Orchestrator
+### 2. Two-Phase Workflow (Audio First $\rightarrow$ Visuals $\rightarrow$ Render)
 ```bash
+# Phase A: Generate -16 LUFS WAVs + word-level assets/transcript.json
 python3 scripts/run_pipeline.py \
-  --project /path/to/your-hyperframes-project \
-  --scenes /path/to/your-hyperframes-project/assets/scenes_script.json \
+  --project /path/to/video-project \
+  --scenes /path/to/video-project/assets/scenes.json \
   --voice "your-voice-profile" \
-  --builder /path/to/your-hyperframes-project/scripts/build_video.py \
+  --audio-only
+
+# Phase B: Build index.html & compositions/*.html synced to assets/transcript.json
+
+# Phase C: Run HyperFrames check + snapshots + deterministic MP4 render
+python3 scripts/run_pipeline.py \
+  --project /path/to/video-project \
+  --render-only \
   --output renders/final.mp4 \
-  --language en \
   --start-preview
 ```
 
-### 3. Run Individual Stages
+### 3. Single-Command Orchestrator (With Optional `--builder` Script)
 ```bash
-# Stage 1: TTS only (or re-synthesize a single scene with a new seed)
-SEED=205 ~/.omnivoice/engines/voxcpm2/voxcpm2/.venv/bin/python scripts/run_tts.py \
-  --project /path/to/project \
-  --scenes /path/to/scenes.json \
+python3 scripts/run_pipeline.py \
+  --project /path/to/video-project \
+  --scenes /path/to/video-project/assets/scenes.json \
   --voice "your-voice-profile" \
-  --only s3
+  --builder /path/to/video-project/scripts/build_video.py \
+  --output renders/final.mp4 \
+  --language auto \
+  --start-preview
+```
 
-# Stage 2: CPU word-level alignment only (0 MB VRAM)
-uv run --with faster-whisper --with "av<14" python3 scripts/run_align.py \
-  --project /path/to/project \
-  --scenes /path/to/scenes.json \
-  --language en
+### 4. Run Tests
+```bash
+python3 -m unittest discover -s tests -v
 ```
 
 ---
