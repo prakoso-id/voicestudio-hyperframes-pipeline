@@ -1,0 +1,20 @@
+[
+  {
+    "id": "s1",
+    "seed": 101,
+    "display_text": "Ever wondered when to use Threading, Multiprocessing, or Asyncio in Python? It all starts with the GIL!",
+    "tts_text": "Ever wondered when to use Threading, Multiprocessing, or A-sync-I-O in Python? It all starts with the G-I-L!"
+  },
+  {
+    "id": "s2",
+    "seed": 102,
+    "display_text": "Use Multiprocessing for CPU-bound work like heavy PDF parsing or local embeddings, because each process bypasses the GIL.",
+    "tts_text": "Use Multiprocessing for C-P-U bound work like heavy P-D-F parsing or local embeddings, because each process bypasses the G-I-L."
+  },
+  {
+    "id": "s3",
+    "seed": 103,
+    "display_text": "Use Asyncio for high-concurrency I/O like hundreds of LLM API calls, and Threading when your I/O library is still blocking.",
+    "tts_text": "Use A-sync-I-O for high-concurrency I-O like hundreds of L-L-M A-P-I calls, and Threading when your I-O library is still blocking."
+  }
+]
